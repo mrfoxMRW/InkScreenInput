@@ -155,32 +155,6 @@ InkScreenInput/
 
 > 设备侧实现（Lua）与手机侧实现（Kotlin）通过附录 A 的协议表绑定，两侧均无需改动协议本身。
 
-## release 签名
-
-签名配置从工程根目录的 `keystore.properties` 读取，该文件与 `keystore/` 目录均已写入 `.gitignore`，**不要提交到版本库**。
-
-```bash
-mkdir keystore
-keytool -genkeypair -v \
-  -keystore keystore/inkscreen-release.jks \
-  -storetype PKCS12 -alias inkscreen \
-  -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=你的名字,O=你的组织,C=CN"
-
-cat > keystore.properties <<'EOF'
-storeFile=keystore/inkscreen-release.jks
-storePassword=你的storePassword
-keyAlias=inkscreen
-keyPassword=你的storePassword
-EOF
-
-./gradlew assembleRelease
-```
-
-产物：`app/build/outputs/apk/release/app-release.apk`
-
-> 同一包名的后续版本必须使用同一把密钥签名，否则无法覆盖安装。密钥请离线备份，丢失后只能换包名重新发版。
-
 ## 许可证
 
 本项目采用 **AGPL-3.0 + Commons Clause** 组合协议，完整条款见 [LICENSE](LICENSE)。
