@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        仅保留系统级窗口配置：界面配色完全交给 Compose Material 3（含 Android 12+ 动态取色），
+        不再在 XML 里写死任何品牌色 / 墨水屏配色。
+    -->
+    <style name="Theme.InkScreenInput" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

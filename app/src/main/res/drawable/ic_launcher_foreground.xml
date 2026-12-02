@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 墨水屏设备外框 -->
+    <path
+        android:fillColor="#FFF7F5EF"
+        android:pathData="M30,26h48a4,4 0 0 1 4,4v48a4,4 0 0 1 -4,4h-48a4,4 0 0 1 -4,-4v-48a4,4 0 0 1 4,-4z" />
+    <!-- 屏内三行文字示意 -->
+    <path
+        android:fillColor="#FF2F5D50"
+        android:pathData="M38,42h32v4h-32z" />
+    <path
+        android:fillColor="#FF2F5D50"
+        android:pathData="M38,52h24v4h-24z" />
+    <path
+        android:fillColor="#FF2F5D50"
+        android:pathData="M38,62h18v4h-18z" />
+</vector>
