@@ -174,8 +174,7 @@ SPDX 标识：`AGPL-3.0-only AND Commons-Clause`
 Copyright © 2026 Tonan海棠-MRWmrfox
 
 本程序是自由软件：你可以按许可证条款重新分发和/或修改它。
-在 AGPL-3.0 + Commons Clause 条款下发布，禁止将本软件或其衍生作品
-作为收费产品 / 服务对外提供。
+在 AGPL-3.0 + Commons Clause 条款下发布，禁止将本软件或其衍生作品作为收费产品 / 服务对外提供。
 ```
 
 > 若你 fork 或二次开发并对外分发，请保留上述版权声明，并按 [LICENSE](LICENSE) 要求以相同协议发布你的衍生作品。
