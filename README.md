@@ -188,6 +188,8 @@ EOF
 - 基础协议：GNU Affero General Public License v3.0（最强 copyleft，衍生作品与网络服务场景均需开源）
 - 附加条件：Commons Clause v1.0 —— 在上述全部权利之外，额外禁止「出售本软件」
 
+SPDX 标识：`AGPL-3.0-only AND Commons-Clause`
+
 简单说：你可以自由使用、修改、二次分发，但**不得将本软件或其衍生作品作为收费产品 / 服务对外提供**。
 
 > 注意：叠加 Commons Clause 后本项目属于 source-available，严格意义上不再是 OSI 定义下的「开源软件」。

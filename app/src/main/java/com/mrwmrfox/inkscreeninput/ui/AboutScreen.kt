@@ -133,6 +133,10 @@ fun AboutScreen(onBack: () -> Unit) {
                 text = "本项目采用 AGPL-3.0 + Commons Clause 组合协议，完整条款见下方全文及仓库中的 LICENSE 文件。",
                 style = MaterialTheme.typography.bodyMedium
             )
+            Text(
+                text = "SPDX 标识：AGPL-3.0-only AND Commons-Clause",
+                style = MaterialTheme.typography.bodyMedium
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "· GNU Affero General Public License v3.0：最强 copyleft 协议，" +
