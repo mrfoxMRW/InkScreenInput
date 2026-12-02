@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -23,6 +25,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -129,7 +133,17 @@ fun HomeScreen(state: UiState, viewModel: MainViewModel) {
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(title = { Text("墨水屏输入") })
+            CenterAlignedTopAppBar(
+                title = { Text("墨水屏输入") },
+                actions = {
+                    IconButton(onClick = viewModel::openAbout) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = "关于"
+                        )
+                    }
+                }
+            )
         }
     ) { innerPadding ->
         Column(
@@ -201,9 +215,9 @@ fun HomeScreen(state: UiState, viewModel: MainViewModel) {
             }
 
             HorizontalDivider()
-            // 页面底部固定展示版本号，只显示 versionName（如「版本 1.1.1」），不再附带 versionCode
+            // 页面底部固定展示作者、版本号与开源协议，只显示 versionName（如「版本 1.1.1」），不再附带 versionCode
             Text(
-                text = "版本 ${BuildConfig.VERSION_NAME}",
+                text = "Tonan海棠-MRWmrfox-版本 ${BuildConfig.VERSION_NAME} -以 AGPL-3.0 + Commons Clause 开源协议开源",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

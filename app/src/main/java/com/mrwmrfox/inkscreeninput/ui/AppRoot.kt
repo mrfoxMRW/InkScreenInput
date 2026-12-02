@@ -91,6 +91,8 @@ fun AppRoot(viewModel: MainViewModel) {
                     onSend = viewModel::sendText,
                     onDisconnect = viewModel::disconnect
                 )
+
+                Screen.ABOUT -> AboutScreen(onBack = viewModel::backToHome)
             }
         }
     }

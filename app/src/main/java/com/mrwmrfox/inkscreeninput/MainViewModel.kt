@@ -52,6 +52,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application), B
         update { it.copy(screen = Screen.SCAN) }
     }
 
+    /** 首页右上角「关于」：展示版权声明与完整许可证 */
+    fun openAbout() {
+        update { it.copy(screen = Screen.ABOUT) }
+    }
+
     fun backToHome() {
         if (_uiState.value.screen == Screen.CONNECT) {
             controller.disconnect()

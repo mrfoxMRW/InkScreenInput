@@ -3,8 +3,8 @@ package com.mrwmrfox.inkscreeninput.ui
 import com.mrwmrfox.inkscreeninput.ble.BleFrameCodec
 import com.mrwmrfox.inkscreeninput.data.RecentDevice
 
-/** 四个页面：首页 / 扫码页 / 连接页 / 输入页 */
-enum class Screen { HOME, SCAN, CONNECT, INPUT }
+/** 五个页面：首页 / 扫码页 / 连接页 / 输入页 / 关于页 */
+enum class Screen { HOME, SCAN, CONNECT, INPUT, ABOUT }
 
 /** 一次性提示上可携带的系统设置入口 */
 enum class MessageAction { BLUETOOTH_SETTINGS, APP_SETTINGS, LOCATION_SETTINGS }
