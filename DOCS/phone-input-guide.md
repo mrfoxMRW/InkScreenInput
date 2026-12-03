@@ -399,6 +399,448 @@ pair.no_ble	这台设备没有蓝牙，手机输入只在墨水屏上可用
 
 蓝牙模块、协议、二维码格式、回执语义都与 App 侧绑定，**不需要改**；除非你要换配对码位数或文字上限（同时改 APK 协议）。
 
+## 蓝牙扫码输入与二维码显示：问题复盘
+
+> 记录「手机扫码输入」功能在模块化重构后出现的两类问题：模块漏引用、BLE 广播 busy 死状态、二维码缓存键不一致。
+> 三个问题症状相近（扫码页退化成只显示 `XTINPUT:1:xxxx` 字符串），但根因完全不同，逐个说明。
+
+---
+
+### 背景
+
+应用原为单个 `index.lua`（约 5372 行），后拆分为 `core/`、`ui/`、`domain/` 多个模块，每个文件控制在 800 行内。
+拆分采用「函数体逐字搬运 + 跨模块引用改写」的方式，拆完只验证了主页、设置页、密钥库、弹窗等**主路径**，
+扫码输入这类**子页面内嵌功能**没有被覆盖，以下问题都是那次拆分遗留下来的。
+
+三个问题的共同表象：
+
+| 症状 | 实际根因 |
+| --- | --- |
+| 扫码页只显示 `XTINPUT:1:44a1`，没有二维码 | 缓存键读写变量名不一致（见问题三）／busy 时配对码被作废（见问题二）／旧二维码图未释放累积到图像上限（见问题四） |
+| 切换名称/密钥框后码不刷新、图消失 | 模块漏引用，切换框的动作被静默吞掉（见问题一） |
+| 反复切换几次后一直出不来二维码 | BLE 服务未释放完撞 busy，被判死（见问题二） |
+
+---
+
+### 问题一：重构拆分导致模块漏引用（静默失败）
+
+#### 症状
+
+扫码模式下在「名称」和「密钥」两个输入框之间来回切换，二维码不刷新、缓存图被清空，界面只剩默认字符串。
+
+#### 根因
+
+`core/util.lua` 顶部只写了：
+
+```lua
+local env = require("core.env")
+```
+
+但该文件的 `leave_input_page` / `rescan_for_zone` 里调用了蓝牙模块：
+
+```lua
+local function rescan_for_zone(ctx, s, zone, force)
+  if s.qr_mode ~= "scan" then return end
+  local same = not force and (s.input_zone == zone) and Ble.qr_text() ~= nil   -- Ble 是 nil → 报错
+  ...
+  pcall(function() Ble.close(ctx) end)     -- 报错被 pcall 吞掉
+  env.QR_CACHE_IMG, env.QR_CACHE_TEXT = nil, nil
+  pcall(function() Ble.start(ctx) end)     -- 报错被 pcall 吞掉
+end
+```
+
+`Ble` 是 `nil`，所以：
+
+1. `Ble.qr_text()` 直接抛错，这个函数在 `on_input` 的 `pcall` 里被兜住 → 切换框的动作**整段没执行**；
+2. `Ble.close` / `Ble.start` 包在 `pcall` 里，错误被吞掉 → 广播没停也没重启；
+3. 二维码缓存却被清空了 → 图消失，只剩字符串。
+
+**这类问题最危险的地方：错误被 `pcall` 吞掉，界面不崩、日志不报，只是行为悄悄失效。**
+
+#### 同一批排查出的另一处
+
+`core/state.lua` 的 `pin_digest`（访问密码摘要）调用了 `SHA1.hex`，同样漏了 `require("domain.sha1")`。
+后果是生成密码摘要时报错，被容错逻辑兜住后退化为明文路径 —— **访问密码实际存成了明文**，属于安全问题。
+
+#### 修复
+
+```lua
+-- core/util.lua
+local env = require("core.env")
+local Ble = require("domain.ble_input")   -- leave_input_page / rescan_for_zone 用
+
+-- core/state.lua
+local env = require("core.env")
+local Validate = require("domain.validate")
+local SHA1 = require("domain.sha1")       -- pin_digest（访问密码摘要）用
+```
+
+#### 如何系统性排查同类问题
+
+不必靠肉眼。用脚本扫描每个文件：若某名字被当作模块使用（`X.` 或 `X:`），
+但文件中既没有 `local X =`、也没有全局赋值、也不是函数参数，就是漏引用。
+
+```js
+const mods = ['Ble','Validate','Refresh','TOTP','B32','B64','SHA1','HMAC','U64'];
+for (const f of listFiles().filter(f => f.path.endsWith('.lua'))) {
+  const src = readFile(f.path);
+  for (const m of mods) {
+    const used = new RegExp('(^|[^\\w.:])' + m + '\\s*[.:]', 'm').test(src);
+    if (!used) continue;
+    const declared = new RegExp('local\\s+' + m + '\\s*=').test(src);
+    const gdecl    = new RegExp('^\\s*' + m + '\\s*=\\s*require', 'm').test(src);
+    const param    = new RegExp('function[^)]*\\([^)]*\\b' + m + '\\b').test(src);
+    if (!declared && !gdecl && !param) log('漏引用: ' + f.path + ' → ' + m);
+  }
+}
+```
+
+同时反向核对「调用」与「注册」是否配平：统计所有 `env.f.NAME` 的**使用**和 `env.f.NAME =` 的**定义**，两边名字集合必须完全一致。
+当前工程实测：**使用 131 个 / 定义 131 个，漏引用 0 处**。
+
+---
+
+### 问题二：反复切换框把 BLE 广播撞进死状态
+
+#### 症状
+
+在名称框和密钥框之间连续切换几次后，二维码再也不出现，稳定退化成只显示字符串，必须退出页面重进才恢复。
+
+#### 根因
+
+蓝牙服务 `close()` 之后，底层硬件需要一点时间才能真正释放。
+而切换框的动作是「**停掉旧广播 → 立刻开新广播**」：
+
+```lua
+Ble.close(ctx)   -- 停旧
+Ble.start(ctx)   -- 立刻开新，此时底层往往还没释放完 → serve 返回 busy
+```
+
+旧代码遇到 `busy` 的处理是**把码作废并判死**：
+
+```lua
+if not s then
+  phase = "failed"
+  code = nil                      -- ← 配对码被清空
+  if err == "busy" then
+    retry_timer = ctx:after(300, function()
+      M.start(ctx)                -- ← 重试时又重新生成一个全新配对码
+    end)
+  end
+  return false
+end
+```
+
+于是形成恶性循环：
+
+1. 码被清空 → `qr_text()` 返回 `nil` → 界面只能显示字符串；
+2. 300 ms 后自动重试，但**每次重试都换一个新配对码**；
+3. 用户在这 300 ms 内再点一下切换框 → 打断重试 → 再走一遍 close→start→又 busy；
+4. 来回几次后彻底卡在 `failed`，界面永远画不出二维码。
+
+根本设计缺陷：**把「底层暂时没就绪」当成了「启动失败」**。
+
+#### 修复
+
+把 `busy` 从「失败」改成一个**中间状态**，核心是两条：
+
+**1. 拆出 `begin_serve(ctx, reuse)`，busy 重试时沿用同一个配对码**
+
+```lua
+-- reuse = false：生成新配对码（正常启动 / 换框）
+-- reuse = true ：沿用当前码（busy 重试），绝不换码
+local function begin_serve(ctx, reuse)
+  if ctx.ble == nil then
+    phase = "unsupported"; code = nil
+    return false, "no_ble"
+  end
+  if not reuse then
+    code = gen_code(ctx)
+    retry_n = 0
+  end
+  ...
+  local s, err = ctx.ble:serve({...}, { on_connect = ..., on_write = ..., on_disconnect = ... })
+  if not s then return false, err or "serve_failed" end   -- 注意：失败时不清 code
+  svc = s
+  phase = "serving"
+  retry_n = 0
+  M.touch(ctx)
+  return true
+end
+```
+
+**2. `schedule_retry`：80 ms 快速重试，上限 15 次**
+
+```lua
+local function schedule_retry(ctx)
+  retry_n = retry_n + 1
+  if retry_n > 15 then
+    phase = "failed"; code = nil
+    pcall(function() ctx:invalidate() end)
+    return
+  end
+  phase = "busy"                                  -- ← 独立中间态，界面据此显示「正在启动蓝牙…」
+  retry_timer = ctx:after(80, function()
+    retry_timer = nil
+    local ok, err = begin_serve(ctx, true)        -- ← reuse = true，保留同一个码
+    if ok then pcall(function() ctx:invalidate() end) return end
+    if err == "busy" then schedule_retry(ctx)     -- 还没就绪就继续等
+    else phase = "failed"; code = nil end
+    pcall(function() ctx:invalidate() end)
+  end)
+  pcall(function() ctx:invalidate() end)
+end
+```
+
+`M.start` 相应改为「busy 不算失败」：
+
+```lua
+function M.start(ctx)
+  if phase == "serving" or phase == "paired" then return true end
+  if phase == "busy" then return true end        -- 已有重试在跑，直接接受
+  if svc then M.close(ctx) end
+  ...
+  local ok, err = begin_serve(ctx, false)
+  if ok then return true end
+  if err == "busy" then
+    schedule_retry(ctx)
+    return true                                  -- 界面照常画二维码，重试中自动就绪
+  end
+  return false, err or "serve_failed"
+end
+```
+
+**效果**：撞上「还没释放完」时，配对码一直保留，界面始终有二维码可扫，广播一就绪手机立刻能连。
+
+**状态机**（`phase` 的合法取值）：
+
+```
+idle → busy → serving → paired → (disconnect) → serving
+                 ↓
+              expired / failed / unsupported
+```
+
+#### 配套：绘制判断必须看「有没有码」，不能看状态标签
+
+旧代码拿状态做判断：
+
+```lua
+local has_qr = (st == "serving" or st == "paired")     -- busy 被误判成「无码」
+```
+
+新增 `busy` 中间态后，这个判断会把重试期误认成没有二维码。
+正确做法是**直接看配对码在不在**：
+
+```lua
+local has_qr = Ble.qr_text() ~= nil
+```
+
+状态标签只用来决定提示文案：
+
+| phase | 提示文案 |
+| --- | --- |
+| `paired` | 手机已连接，请在手机上输入… |
+| `serving` | 扫码后请在手机上输入… |
+| `busy` | 正在启动蓝牙… |
+| `expired` | 配对码已过期，点这里换新码 |
+| `failed` | 启动蓝牙失败，请稍后重试或切回手动 |
+| `unsupported` | 本机不支持蓝牙，请切回手动输入 |
+| `idle` | 点右上「扫码」开始 |
+
+> **通用原则**：界面该显示什么，取决于**数据状态**（有没有配对码），不取决于**流程状态**（处于哪个阶段）。
+> 流程状态会新增中间态，数据状态不会骗人。
+
+---
+
+### 问题三：二维码缓存键读写不一致，导致每帧重复生成
+
+#### 症状
+
+刚进扫码页能正常显示二维码，切换两次框之后就只剩字符串 `XTINPUT:1:44a1`。
+
+#### 根因
+
+二维码本来有缓存：同一个码只生成一次图，之后复用。但重构时同一个变量被写成了两种名字：
+
+```lua
+-- 写入（多处）：忘了 env. 前缀 → 写进了一个裸全局变量 QR_CACHE_TEXT
+env.QR_CACHE_IMG, QR_CACHE_TEXT = img, img and txt or nil
+
+-- 读取（一处）：带了 env. 前缀
+if env.QR_CACHE_IMG ~= nil and env.QR_CACHE_TEXT == txt then return env.QR_CACHE_IMG end
+```
+
+`env.QR_CACHE_TEXT` 永远是 `nil`，与 `txt` 永不相等 → **缓存永远不命中**。
+
+后果链：
+
+1. 每次 `on_draw` 都调用 `ctx.qr:encode()` 重新生成一张二维码位图；
+2. 墨水屏每次刷新都要重画，等于每帧生成一张新图；
+3. 生成次数累积后，运行时图像资源跟不上，`encode` 返回 `nil`；
+4. `phone_qr_image` 返回 `nil` → 走「无图」分支 → 界面显示字符串。
+
+这正好解释了「最开先是二维码，刷两次码后就变成字符串」。
+
+#### 修复
+
+**1. 统一变量名**（共 11 处读写全部改为 `env.QR_CACHE_TEXT`）
+
+涉及文件：
+`core/env.lua`（初始化）、`core/util.lua`（2 处清理）、`core/lifecycle.lua`（离开清理）、
+`ui/draw_input.lua`（生成、命中、清理）、`ui/input_key.lua`（1 处清理）、`ui/input_touch.lua`（2 处清理）。
+
+**2. 缓存键带上目标边长**
+
+同一条码在不同版式尺寸下需要不同分辨率的图，不能混用：
+
+```lua
+local function phone_qr_image(ctx, side)
+  local txt = Ble.qr_text()
+  if not txt then env.QR_CACHE_IMG, env.QR_CACHE_TEXT = nil, nil return nil end
+  local want = side or 200
+  local key = txt .. "@" .. tostring(want)
+  if env.QR_CACHE_IMG ~= nil and env.QR_CACHE_TEXT == key then return env.QR_CACHE_IMG end
+  local img = nil
+  pcall(function() img = ctx.qr:encode(txt, { size = want, ecc = "medium" }) end)
+  env.QR_CACHE_IMG, env.QR_CACHE_TEXT = img, img and key or nil
+  return img
+end
+```
+
+**3. 按图像实际尺寸绘制，绝不放大**
+
+`ctx.qr:encode` 返回的图像边长由宿主决定（取不超过请求边长的最大整模块尺寸），
+强行拉伸会让模块边缘发糊，手机扫不动：
+
+```lua
+local iw = img.width or side
+local ih = img.height or side
+local draw_side = math.min(side, iw, ih)          -- 只缩不放
+g:image(img, frame_x + (frame_side - draw_side) // 2,
+              frame_y + (frame_side - draw_side) // 2,
+        { w = draw_side, h = draw_side })
+```
+
+#### 检查清单
+
+缓存类代码自查三问：
+
+1. **读写是同一个变量吗？**（名字、作用域、前缀是否完全一致）
+2. **缓存键足够区分吗？**（只放内容、还是内容 + 尺寸 + 参数）
+3. **失效时机对吗？**（换码、换框、离开页面、连接状态变化时才清）
+
+---
+
+### 问题四：二维码图像没有按会话上限释放（第 9 次请求后失败）
+
+#### 症状
+
+修复问题二、三之后，二维码可以正常刷新很多次，但**次数多了还是会失败**——用户实测约在第 9 次屏幕全刷后不再出二维码，只能显示字符串。
+
+#### 根因
+
+`ctx.qr:encode` 返回的是**运行时图像**，计入一个会话的全局上限：
+
+> 一个会话同时最多 8 张、合计 524288 字节，满了返回 `nil, "limit_exceeded"`。
+> 不用的图要调用 `img:release()` 释放。
+
+之前的缓存只写了变量（`env.QR_CACHE_IMG`），**从没调用过 `release()`**。
+每次换码（切换名称/密钥框、蓝牙重连、过期换新码）都会新生成一张图、丢掉旧引用，
+但旧图没有真正释放，8 张配额被慢慢占满。第 9 次生成时 `encode` 返回 `nil`，
+界面退回字符串——和用户看到的「第九次全刷后消失」完全吻合。
+
+#### 修复：边生成边释放
+
+生成新图之前，先把缓存的旧图 `release()` 掉：
+
+```lua
+-- core/util.lua：统一的释放函数（所有清缓存的地方都走它，不能只置 nil）
+local function qr_image_release()
+  local img = env.QR_CACHE_IMG
+  env.QR_CACHE_IMG, env.QR_CACHE_TEXT = nil, nil
+  if img ~= nil then pcall(function() img:release() end) end
+end
+env.f.qr_image_release = qr_image_release
+
+-- ui/draw_input.lua：生成新图前先释放旧图
+local function phone_qr_image(ctx, side)
+  local txt = Ble.qr_text()
+  if not txt then env.f.qr_image_release() return nil end
+  local want = side or 200
+  local key = txt .. "@" .. tostring(want)
+  if env.QR_CACHE_IMG ~= nil and env.QR_CACHE_TEXT == key then return env.QR_CACHE_IMG end
+  env.f.qr_image_release()                     -- ← 关键：旧图先释放，最多同时只占 1 张
+  local img = nil
+  pcall(function() img = ctx.qr:encode(txt, { size = want, ecc = "medium" }) end)
+  env.QR_CACHE_IMG, env.QR_CACHE_TEXT = img, img and key or nil
+  return img
+end
+```
+
+所有清缓存的散点（离开页面、切回手动、换框重扫、过期重试、on_leave）统一改为调用
+`env.f.qr_image_release()`，保证**任何路径下旧图都被真正释放**，不再有裸 `env.QR_CACHE_IMG, env.QR_CACHE_TEXT = nil, nil` 的写法。
+
+#### 通用规则
+
+- 凡是 `:encode` / `:decode` / `:cover` / `:icon` 返回的**运行时图像**，都要按会话上限（8 张 / 524288 字节）管理：
+  一个界面同时显示的图只取当前需要的，**换图先 release 旧的**；
+- 缓存**变量**置 nil 不等于释放**图像资源**；图像必须显式调 `release()`；
+- 加缓存的本意是省重复生成，但如果忘了释放，缓存本身就成了资源泄漏源。
+
+#### 验证
+
+预览环境没有蓝牙，无法靠跑预览验证 8 张上限（扫码页固定在"无蓝牙"分支，不会真正 `encode`）。
+真机验证：进扫码页 → 在名称/密钥框之间**连续来回切换 15 次以上**，每次都应出现二维码，
+不再在第 9 次后消失；再触发 5 分钟过期换新码，每次新码也应正常出图。
+
+---
+
+### 验证
+
+#### 预览环境能验证什么
+
+- 扫码页能进入、布局完整、来回切框不崩；
+- 无蓝牙时正确显示 `phone.noble` 提示 + 默认码 `XTINPUT:1:A7F3`（`phone.qrdefault`）；
+- 手动／扫码模式切换、取消／保存按钮可用；
+- 全局回归：主页、设置页、密钥库、访问密码页、自检页均正常。
+
+#### 预览环境验不了什么
+
+Studio 预览**不支持 BLE**（`ctx.ble` 恒为 `nil`），所以：
+
+- 广播是否真的发出、手机能否扫到；
+- `busy` 重试是否在真机上按 80 ms 节奏走完；
+- 分包接收、`OK` 回执、配对码 5 分钟过期。
+
+这些必须装到真机，配合「墨水屏输入」手机 App 验证。
+
+
+
+---
+
+### 经验教训
+
+1. **`pcall` 会掩盖所有 bug。**
+   容错是为了不崩，不是为了不出声。关键路径（启动广播、生成二维码、写文件）的失败至少要记一条日志，
+   否则重构错误可以潜伏很久，表现为「功能悄悄不工作」而不是「崩溃报错」。
+
+2. **拆分重构后必须按「功能」回归，不能只按「页面」回归。**
+   主页、设置页都正常，不代表扫码、蓝牙、密码摘要正常 —— 它们藏在子页面和工具函数里。
+   拆分后应列一份功能清单逐项点一遍：出码、扫码、置顶、删除、刷新、密码、自检、导入。
+
+3. **跨模块引用要机器核对，不要靠肉眼。**
+   拆分后至少有 131 处 `env.f.xxx` 调用，人眼不可能全部核对。用脚本做「引用 vs 注册」配平检查，一次就能扫干净。
+
+4. **同名变量写两种作用域是最高危的笔误。**
+   `X` 与 `env.X` 长得像、都不报错、结果完全不同。批量改写时统一加/去前缀必须用词法安全的脚本，不能全局替换。
+
+5. **不要把「暂时没就绪」当成「失败」。**
+   蓝牙、网络、文件句柄都有释放延迟。这类异步资源要设计成「保留现场 + 快速重试」的中间态，
+   而不是「清零 + 判死 + 从头再来」。判死会让一次抖动演变成永久故障。
+
+6. **界面的显示条件应绑定数据状态，而不是流程状态。**
+   「有没有码」看 `qr_text() ~= nil`，不要看「处于哪个阶段」。流程状态只增中间态，数据状态才是事实。
+
 ## 附录 A：手机 APK 协议（供对接）
 
 下表与手机端 APK 的实现完全一致：
